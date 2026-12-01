@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.3.4';
+    const APP_VERSION = '0.3.6';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -1187,6 +1187,9 @@ window.__ModuleLoader__.load({
       const [calendarTaskOrder, setCalendarTaskOrder] = useState(loadOrderMap);
       const [calendarDayTimes, setCalendarDayTimes] = useState(loadTimeMap);
       const [calendarStatusMenu, setCalendarStatusMenu] = useState(null);
+      const [batchMenu, setBatchMenu] = useState(null);
+      const [selectedTaskIds, setSelectedTaskIds] = useState([]);
+      const selectedTaskAnchorRef = useRef(null);
       const [seriesPrompt, setSeriesPrompt] = useState(null);
       const [taskModal, setTaskModal] = useState(null);
       const [dayTaskId, setDayTaskId] = useState(null);
@@ -1533,6 +1536,27 @@ window.__ModuleLoader__.load({
       const pomoFinishRef = useRef(false);
       const [taskFilter, setTaskFilter] = useState('today');
       const [taskCategoryId, setTaskCategoryId] = useState(null);
+      useEffect(() => {
+        setSelectedTaskIds([]);
+        setBatchMenu(null);
+        selectedTaskAnchorRef.current = null;
+      }, [taskFilter, projectId, taskCategoryId, activeView]);
+      useEffect(() => {
+        const ids = new Set((myTasks.tasks || []).map((task) => String(task.id)));
+        setSelectedTaskIds((prev) => prev.filter((id) => ids.has(String(id))));
+      }, [myTasks.tasks]);
+      useEffect(() => {
+        if (!selectedTaskIds.length && !batchMenu) return undefined;
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return;
+          if (batchMenu && batchMenu.busy) return;
+          setBatchMenu(null);
+          setSelectedTaskIds([]);
+          selectedTaskAnchorRef.current = null;
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [selectedTaskIds.length, batchMenu]);
       const [boardDrag, setBoardDrag] = useState(null);
       const [boardOver, setBoardOver] = useState(null);
       const [boardBusyId, setBoardBusyId] = useState('');
@@ -2750,6 +2774,85 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const selectedTasksForBatch = () =>
+        (myTasks.tasks || []).filter((task) => selectedTaskIds.includes(String(task.id)));
+
+      const applyBatchStatus = async (statusKey) => {
+        const tasks = selectedTasksForBatch();
+        const targets = tasks.filter((task) => {
+          if (statusKey === 'done') return !task.done && !isDroppedStatus(task.status);
+          if (statusKey === 'wait') return task.done && !isDroppedStatus(task.status);
+          if (statusKey === 'dropped') return !task.done && !isDroppedStatus(task.status);
+          return false;
+        });
+        if (!targets.length) {
+          setBatchMenu((prev) => (prev ? Object.assign({}, prev, { error: '选中的任务没有可执行此操作的项目' }) : prev));
+          return;
+        }
+        const verb = statusKey === 'done' ? '完成' : statusKey === 'wait' ? '恢复为待完成' : '放弃';
+        setBatchMenu((prev) => (prev ? Object.assign({}, prev, { busy: true, error: '' }) : prev));
+        const results = await Promise.allSettled(
+          targets.map((task) =>
+            api('/calendar/api/task-status', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: task.id, statusKey }),
+            }),
+          ),
+        );
+        const failed = results.filter((result) => result.status === 'rejected').length;
+        setBatchMenu(null);
+        setSelectedTaskIds([]);
+        selectedTaskAnchorRef.current = null;
+        await loadMyTasks();
+        loadCategories();
+        if (dayTaskId) refreshDayTaskDetail(dayTaskId);
+        showNotice(
+          '已' + verb + ' ' + (targets.length - failed) + ' 项' + (failed ? '，' + failed + ' 项失败' : ''),
+          failed ? 'error' : 'success',
+        );
+      };
+
+      const deleteSelectedTasks = async () => {
+        const tasks = selectedTasksForBatch();
+        if (!tasks.length) return;
+        if (!window.confirm('删除选中的 ' + tasks.length + ' 个任务？删除后不可恢复。')) return;
+        const ids = new Set(tasks.map((task) => String(task.id)));
+        setBatchMenu((prev) => (prev ? Object.assign({}, prev, { busy: true, error: '' }) : prev));
+        const results = await Promise.allSettled(
+          tasks.map((task) =>
+            api('/calendar/api/task-delete', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: task.id }),
+            }),
+          ),
+        );
+        const failed = results.filter((result) => result.status === 'rejected').length;
+        setCalendarTaskOrder((prev) => {
+          const next = Object.assign({}, prev);
+          for (const key of Object.keys(next)) {
+            if (Array.isArray(next[key])) next[key] = next[key].filter((id) => !ids.has(String(id)));
+          }
+          return next;
+        });
+        if (dayTaskId && ids.has(String(dayTaskId))) {
+          setDayTaskId(null);
+          setDayDetail(null);
+          setMatrixDetailOpen(false);
+        }
+        if (pomoTimer && ids.has(String(pomoTimer.taskId))) setPomoTimer(null);
+        setBatchMenu(null);
+        setSelectedTaskIds([]);
+        selectedTaskAnchorRef.current = null;
+        await loadMyTasks();
+        loadCategories();
+        showNotice(
+          '已删除 ' + (tasks.length - failed) + ' 个任务' + (failed ? '，' + failed + ' 个失败' : ''),
+          failed ? 'error' : 'success',
+        );
+      };
+
       const openCalendarStatusMenu = (event, task) => {
         if (!task) return;
         event.preventDefault();
@@ -2763,6 +2866,22 @@ window.__ModuleLoader__.load({
           x: Math.min(event.clientX, Math.max(8, viewportW - width - 8)),
           y: Math.min(event.clientY, Math.max(8, viewportH - estimated - 8)),
           current: task.status,
+          busy: false,
+          error: '',
+        });
+      };
+
+      const openBatchMenu = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const width = 250;
+        const estimated = 330;
+        const viewportW = window.innerWidth || 1200;
+        const viewportH = window.innerHeight || 800;
+        setCalendarStatusMenu(null);
+        setBatchMenu({
+          x: Math.min(event.clientX, Math.max(8, viewportW - width - 8)),
+          y: Math.min(event.clientY, Math.max(8, viewportH - estimated - 8)),
           busy: false,
           error: '',
         });
@@ -3451,10 +3570,11 @@ window.__ModuleLoader__.load({
         const viewportW = window.innerWidth || 1200;
         const viewportH = window.innerHeight || 800;
         const doneTask = !!calendarStatusMenu.task.done;
-        const estimated = doneTask ? 190 : 260 + CAL_STATUS_OPTIONS.length * 34;
+        const pomoBlock = pomodoroBlock(calendarStatusMenu.task);
+        const showPomodoro = !pomoBlock;
+        const estimated = (showPomodoro ? 260 : 190) + (doneTask ? 0 : CAL_STATUS_OPTIONS.length * 34);
         const left = clamp(calendarStatusMenu.x, 8, Math.max(8, viewportW - width - 8));
         const top = clamp(calendarStatusMenu.y, 8, Math.max(8, viewportH - estimated - 8));
-        const pomoBlock = pomodoroBlock(calendarStatusMenu.task);
         return h(
           'div',
           { className: 'lc-popup-layer', onClick: () => setCalendarStatusMenu(null) },
@@ -3469,18 +3589,20 @@ window.__ModuleLoader__.load({
             },
             h('div', { className: 'lc-popup-head' }, '任务操作'),
             h('div', { className: 'lc-cal-status-task', title: calendarStatusMenu.task.title }, calendarStatusMenu.task.title),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'lc-popup-item lc-pomo-start-item' + (pomoBlock ? ' lc-popup-item-disabled' : ''),
-                disabled: !!calendarStatusMenu.busy || !!pomoBlock,
-                title: pomoBlock ? pomoBlock.title : '开始番茄钟',
-                onClick: () => openPomodoroSetup(calendarStatusMenu.task),
-              },
-              h('span', { className: 'lc-pomo-start-icon' }, '🍅'),
-              h('span', { className: 'lc-pomo-start-label' }, pomoBlock ? pomoBlock.label : '开始番茄钟'),
-            ),
+            showPomodoro
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'lc-popup-item lc-pomo-start-item',
+                    disabled: !!calendarStatusMenu.busy,
+                    title: '开始番茄钟',
+                    onClick: () => openPomodoroSetup(calendarStatusMenu.task),
+                  },
+                  h('span', { className: 'lc-pomo-start-icon' }, '🍅'),
+                  h('span', { className: 'lc-pomo-start-label' }, '开始番茄钟'),
+                )
+              : null,
             h('div', { className: 'lc-popup-sep', style: doneTask ? { display: 'none' } : undefined }),
             h('div', { className: 'lc-popup-head', style: doneTask ? { display: 'none' } : undefined }, '修改任务状态'),
             calendarStatusMenu.error ? h('div', { className: 'lc-cal-status-error' }, calendarStatusMenu.error) : null,
@@ -3529,6 +3651,60 @@ window.__ModuleLoader__.load({
               h('span', { className: 'lc-popup-item-icon' }, h(GlyphIcon, { name: 'trash', size: 15 })),
               h('span', null, '删除'),
             ),
+          ),
+        );
+      };
+
+      const renderBatchMenu = () => {
+        if (!batchMenu) return null;
+        const tasks = selectedTasksForBatch();
+        if (!tasks.length) return null;
+        const doneCount = tasks.filter((task) => task.done && !isDroppedStatus(task.status)).length;
+        const openCount = tasks.filter((task) => !task.done && !isDroppedStatus(task.status)).length;
+        const droppableCount = tasks.filter((task) => !task.done && !isDroppedStatus(task.status)).length;
+        const hasSeries = tasks.some((task) => task.seriesId);
+        const item = (key, icon, label, onClick, danger, disabled) =>
+          h(
+            'button',
+            {
+              key,
+              type: 'button',
+              className: 'lc-popup-item' + (danger ? ' lc-popup-item-danger' : ''),
+              disabled: !!batchMenu.busy || !!disabled,
+              onClick,
+            },
+            h('span', { className: 'lc-popup-item-icon' }, h(GlyphIcon, { name: icon, size: 15 })),
+            h('span', null, label),
+          );
+        return h(
+          'div',
+          { className: 'lc-popup-layer', onClick: () => !batchMenu.busy && setBatchMenu(null) },
+          h(
+            'div',
+            {
+              className: 'lc-popup lc-batch-menu',
+              style: { left: batchMenu.x + 'px', top: batchMenu.y + 'px' },
+              role: 'menu',
+              'aria-label': '批量操作',
+              onClick: (event) => event.stopPropagation(),
+            },
+            h('div', { className: 'lc-popup-head' }, '批量操作'),
+            h('div', { className: 'lc-batch-summary' }, '已选 ' + tasks.length + ' 项'),
+            openCount
+              ? item('done', 'check', '标记完成 ' + openCount + ' 项', () => applyBatchStatus('done'))
+              : null,
+            doneCount
+              ? item('wait', 'refresh', '取消完成 ' + doneCount + ' 项', () => applyBatchStatus('wait'))
+              : null,
+            droppableCount
+              ? item('drop', 'close', '放弃 ' + droppableCount + ' 项', () => applyBatchStatus('dropped'))
+              : null,
+            h('div', { className: 'lc-popup-sep' }),
+            item('delete', 'trash', '删除 ' + tasks.length + ' 项', deleteSelectedTasks, true),
+            hasSeries
+              ? h('div', { className: 'lc-batch-hint' }, '含重复任务：只处理选中的这一次')
+              : null,
+            batchMenu.error ? h('div', { className: 'lc-cal-status-error' }, batchMenu.error) : null,
           ),
         );
       };
@@ -6092,6 +6268,29 @@ window.__ModuleLoader__.load({
         if (droppedVisible.length) {
           groups.push({ label: '已放弃', dateKey: '__dropped__', tasks: droppedVisible, dropped: true });
         }
+        const flatVisible = groups.filter((group) => !collapsedGroups[group.dateKey]).flatMap((group) => orderedTasksFor(group.tasks, group.dateKey));
+        const selectedCount = selectedTaskIds.length;
+        const selectRangeTo = (task, event) => {
+          const id = String(task.id);
+          const anchor = selectedTaskAnchorRef.current;
+          const ids = flatVisible.map((item) => String(item.id));
+          const targetIndex = ids.indexOf(id);
+          const anchorIndex = anchor == null ? -1 : ids.indexOf(String(anchor));
+          if (event.shiftKey && anchorIndex >= 0 && targetIndex >= 0) {
+            const start = Math.min(anchorIndex, targetIndex);
+            const end = Math.max(anchorIndex, targetIndex);
+            setSelectedTaskIds(ids.slice(start, end + 1));
+            return true;
+          }
+          if ((event.metaKey || event.ctrlKey) && anchorIndex >= 0) {
+            setSelectedTaskIds((prev) =>
+              prev.includes(id) ? prev.filter((item) => item !== id) : prev.concat([id]),
+            );
+            selectedTaskAnchorRef.current = id;
+            return true;
+          }
+          return false;
+        };
         const submitQuickTask = async (event) => {
           if (event.key !== 'Enter') return;
           if (event.nativeEvent && event.nativeEvent.isComposing) return;
@@ -6220,15 +6419,34 @@ window.__ModuleLoader__.load({
                 (taskDragTarget && taskDragTarget.id === String(task.id)
                   ? ' lc-task-row-drop-' + taskDragTarget.side
                   : '') +
-                (task.categoryId ? ' lc-task-row-cat' : ''),
+                (task.categoryId ? ' lc-task-row-cat' : '') +
+                (selectedTaskIds.includes(String(task.id)) ? ' lc-task-row-selected' : ''),
               style: task.categoryId ? taskCategoryStyle(task) : undefined,
               draggable: true,
               onDragStart: (event) => beginTaskListDrag(event, task),
               onDragEnd: endTaskListDrag,
               onDragOver: (event) => overTaskListRow(event, task),
               onDrop: (event) => dropTaskListRow(event, task, groupTasks),
-              onClick: () => loadDayTaskDetail(task.id, task),
-              onContextMenu: (event) => openCalendarStatusMenu(event, task),
+              onClick: (event) => {
+                if (selectRangeTo(task, event)) return;
+                const id = String(task.id);
+                if (selectedTaskIds.length === 1 && selectedTaskIds[0] === id) {
+                  loadDayTaskDetail(task.id, task);
+                  return;
+                }
+                setSelectedTaskIds([id]);
+                selectedTaskAnchorRef.current = id;
+              },
+              onDoubleClick: () => loadDayTaskDetail(task.id, task),
+              onContextMenu: (event) => {
+                if (selectedTaskIds.length > 1 && selectedTaskIds.includes(String(task.id))) {
+                  openBatchMenu(event);
+                  return;
+                }
+                setSelectedTaskIds([String(task.id)]);
+                selectedTaskAnchorRef.current = String(task.id);
+                openCalendarStatusMenu(event, task);
+              },
             },
             isDroppedStatus(task.status)
               ? h(
@@ -6471,6 +6689,27 @@ window.__ModuleLoader__.load({
           h(
             'section',
             { className: 'lc-task-main' },
+            selectedCount > 1
+              ? h(
+                  'div',
+                  { className: 'lc-task-batch-bar' },
+                  h('span', { className: 'lc-task-batch-count' }, '已选 ' + selectedCount + ' 项'),
+                  h('span', { className: 'lc-task-batch-hint' }, 'Shift + 单击选择范围，右键批量操作'),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'lc-task-batch-clear',
+                      onClick: () => {
+                        setSelectedTaskIds([]);
+                        selectedTaskAnchorRef.current = null;
+                        setBatchMenu(null);
+                      },
+                    },
+                    '取消选择',
+                  ),
+                )
+              : null,
             isProjectView && projectProgress
               ? h(
                   'div',
@@ -6541,9 +6780,12 @@ window.__ModuleLoader__.load({
                         {
                           key: 'milestone-' + milestone.id,
                           type: 'button',
-                          className: 'lc-project-milestone',
+                          className:
+                            'lc-project-milestone' +
+                            (pct < 0.18 ? ' lc-milestone-tip-start' : '') +
+                            (pct > 0.82 ? ' lc-milestone-tip-end' : ''),
                           style: { left: pct * 100 + '%' },
-                          title: milestone.name + ' · ' + projectDateText(milestone.date),
+                          'data-tip': milestone.name + '\n' + projectDateText(milestone.date),
                           'aria-label': '节点 ' + milestone.name + '，' + projectDateText(milestone.date),
                           onClick: (event) => {
                             event.stopPropagation();
@@ -9331,7 +9573,7 @@ window.__ModuleLoader__.load({
               onClick: openUpdatePanel,
             },
             h(GlyphIcon, { name: 'refresh', size: 18 }),
-            h('span', null, '检查更新'),
+            h('span', null, '更新'),
           ),
           h('span', { className: 'lc-nav-version', title: '任务日历 v' + APP_VERSION }, 'v' + APP_VERSION),
         );
@@ -9389,6 +9631,7 @@ window.__ModuleLoader__.load({
         renderPomodoroCelebration(),
         seriesPrompt ? renderSeriesPrompt() : null,
         renderCalendarStatusPopup(),
+        renderBatchMenu(),
         actionNotice ? h('div', { className: 'lc-toast lc-toast-' + actionNotice.kind }, actionNotice.text) : null,
       );
     }
@@ -10524,6 +10767,13 @@ body.lc-col-resizing *{cursor:col-resize!important;user-select:none!important}
 .lc-project-milestone{position:absolute;top:50%;width:13px;height:13px;padding:0;border:2px solid var(--td-bg-color-container);border-radius:50%;background:var(--td-brand-color);box-shadow:0 1px 4px rgba(15,23,42,.28);transform:translate(-50%,-50%);cursor:pointer;z-index:2;transition:transform .12s ease,box-shadow .12s ease}
 .lc-project-milestone:hover,.lc-project-milestone:focus-visible{transform:translate(-50%,-50%) scale(1.28);box-shadow:0 2px 7px rgba(15,23,42,.32);outline:none}
 .lc-project-milestone:focus-visible{box-shadow:0 0 0 3px var(--td-brand-color-light)}
+.lc-project-milestone::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 9px);transform:translate(-50%,2px);z-index:5;padding:6px 9px;border-radius:8px;background:rgba(23,32,45,.96);color:#fff;font-size:11px;line-height:16px;font-weight:500;white-space:pre-line;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.18);opacity:0;pointer-events:none;transition:opacity .12s ease,transform .12s ease}
+.lc-project-milestone:hover::after,.lc-project-milestone:focus-visible::after{opacity:1;transform:translate(-50%,0)}
+.lc-project-milestone.lc-milestone-tip-start::after{left:0;transform:translate(0,2px)}
+.lc-project-milestone.lc-milestone-tip-start:hover::after,.lc-project-milestone.lc-milestone-tip-start:focus-visible::after{transform:translate(0,0)}
+.lc-project-milestone.lc-milestone-tip-end::after{left:auto;right:0;transform:translate(0,2px)}
+.lc-project-milestone.lc-milestone-tip-end:hover::after,.lc-project-milestone.lc-milestone-tip-end:focus-visible::after{transform:translate(0,0)}
+
 .lc-project-progress-meta{display:flex;justify-content:space-between;gap:12px;font:400 11px/16px var(--td-font-family);color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .lc-project-progress-note{margin-top:9px;padding-top:9px;border-top:1px dashed #cfe0f7;font:400 12px/18px var(--td-font-family);color:var(--td-text-color-secondary)}
 .lc-milestone-dialog{max-width:100vw}
@@ -10771,6 +11021,17 @@ body[data-ds-dark-theme] .lc-root .lc-pomo-float{box-shadow:0 16px 44px rgba(0,0
 .lc-task-row:last-child{border-bottom:0}
 .lc-task-row:hover{background:var(--td-bg-color-container-hover,#f7f7f7)}
 .lc-task-row-active,.lc-task-row-active:hover{background:var(--td-brand-color-light)}
+.lc-task-row-selected,.lc-task-row-selected:hover{background:var(--lc-brand-soft);box-shadow:inset 3px 0 0 var(--lc-brand)}
+.lc-task-batch-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 0;padding:8px 12px;border:1px solid var(--lc-brand);border-radius:10px;background:var(--lc-brand-soft);color:var(--td-text-color-primary);font-size:12px;line-height:18px}
+.lc-task-batch-count{font-weight:600;color:var(--lc-brand-deep)}
+.lc-task-batch-hint{color:var(--td-text-color-secondary);flex:1 1 auto}
+.lc-task-batch-clear{border:0;background:transparent;color:var(--lc-brand-deep);font:inherit;cursor:pointer;padding:2px 4px;border-radius:4px}
+.lc-task-batch-clear:hover{background:rgba(47,124,246,.12)}
+.lc-batch-menu{width:250px}
+.lc-batch-summary{padding:4px 8px 6px;font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
+.lc-batch-hint{padding:4px 8px 6px;font-size:11px;line-height:16px;color:var(--td-text-color-placeholder)}
+body[data-ds-dark-theme] .lc-root .lc-task-row-selected,body[data-ds-dark-theme] .lc-root .lc-task-row-selected:hover{background:rgba(47,124,246,.22)}
+body[data-ds-dark-theme] .lc-root .lc-task-batch-bar{background:rgba(47,124,246,.16);border-color:rgba(111,157,255,.55)}
 .lc-task-check{flex:0 0 auto;width:17px;height:17px;margin:0;accent-color:var(--td-brand-color);cursor:pointer}
 .lc-task-row-cat .lc-task-check{-webkit-appearance:none;appearance:none;width:17px;height:17px;border:1.5px solid var(--lc-cat);border-radius:5px;background:transparent;position:relative;transition:background .15s,border-color .15s,box-shadow .15s}
 .lc-task-row-cat .lc-task-check:hover{border-color:var(--lc-cat);box-shadow:0 0 0 3px color-mix(in srgb,var(--lc-cat) 18%,transparent)}
@@ -11365,6 +11626,53 @@ body[data-ds-dark-theme] .lc-board-col.is-over{background:rgba(47,124,246,.16);b
   .lc-board-body{padding:12px 12px 18px}
   .lc-board-cols{grid-template-columns:repeat(3,minmax(240px,1fr));gap:10px}
   .lc-board-col{padding:8px;border-radius:10px}
+}
+
+
+/* 紧凑型 52px 渐变左侧栏 + 白色页面顶栏 */
+.lc-nav{flex:0 0 52px;width:52px;padding:14px 0 12px;gap:3px;background:linear-gradient(180deg,#2f7cf6,#245fd6)}
+.lc-nav-btn{width:44px;height:50px;gap:4px;border-radius:11px;font:500 10px/1 var(--td-font-family)}
+.lc-nav-version{font-size:8px;margin-top:5px}
+.lc-task-page,.lc-board,.lc-summary,.lc-pomo-page,.lc-matrix,.lc-settings{background:var(--td-bg-color-page,#f4f5f7)}
+.lc-cal-head,.lc-task-top,.lc-board-head,.lc-summary-head,.lc-matrix-head,.lc-pomo-head,.lc-settings-head{background:var(--td-bg-color-container);color:var(--td-text-color-primary);border-radius:0;border-bottom:1px solid var(--td-component-stroke)}
+.lc-cal-title,.lc-task-top-title,.lc-board-title,.lc-summary-head-title h2,.lc-matrix-head-title h2,.lc-pomo-head-title h1,.lc-settings-title{color:var(--td-text-color-primary)}
+.lc-cal-sub,.lc-task-top-sub,.lc-board-sub,.lc-summary-head-title p,.lc-matrix-head-title p,.lc-pomo-head-title p,.lc-settings-sub{color:var(--td-text-color-secondary)}
+.lc-cal-month{color:var(--td-text-color-primary)}
+.lc-task-top-stats,.lc-board-stat,.lc-matrix-head-stats{color:var(--td-text-color-secondary)}
+.lc-task-top-stats b,.lc-board-stat b,.lc-matrix-head-stats b{color:var(--td-text-color-primary)}
+.lc-cal-head .lc-icon-btn,.lc-board-head .lc-icon-btn,.lc-summary-head .lc-icon-btn,.lc-matrix-head .lc-icon-btn,.lc-pomo-head .lc-icon-btn,.lc-settings-head .lc-icon-btn{color:var(--td-text-color-secondary)}
+.lc-cal-head .lc-icon-btn:hover:not(:disabled),.lc-board-head .lc-icon-btn:hover:not(:disabled),.lc-summary-head .lc-icon-btn:hover:not(:disabled),.lc-matrix-head .lc-icon-btn:hover:not(:disabled),.lc-pomo-head .lc-icon-btn:hover:not(:disabled),.lc-settings-head .lc-icon-btn:hover:not(:disabled){background:var(--td-bg-color-container-hover);color:var(--td-text-color-primary)}
+.lc-cal-mode-btn{color:var(--td-text-color-secondary)}
+.lc-cal-mode-btn:hover{background:var(--td-bg-color-container-hover);color:var(--td-text-color-primary)}
+.lc-cal-mode-btn-active,.lc-cal-mode-btn-active:hover{background:var(--td-brand-color);color:#fff}
+.lc-cal-today-btn{color:var(--td-text-color-secondary);border-color:var(--td-component-stroke);background:transparent}
+.lc-cal-today-btn:hover{background:var(--td-bg-color-container-hover);border-color:var(--td-brand-color);color:var(--td-brand-color)}
+.lc-sum-modes{background:var(--td-bg-color-container-hover)}
+.lc-sum-mode-btn{color:var(--td-text-color-secondary)}
+.lc-sum-mode-btn:hover{background:var(--td-bg-color-container-active);color:var(--td-text-color-primary)}
+.lc-sum-mode-btn.is-active,.lc-sum-mode-btn.is-active:hover{background:var(--td-brand-color);color:#fff}
+.lc-sum-nav-btn{color:var(--td-text-color-secondary)}
+.lc-sum-nav-btn:hover{background:var(--td-bg-color-container-hover);color:var(--td-text-color-primary)}
+.lc-sum-today-btn{color:var(--td-text-color-secondary);border-color:var(--td-component-stroke)}
+.lc-sum-today-btn:hover{background:var(--td-bg-color-container-hover);color:var(--td-brand-color);border-color:var(--td-brand-color)}
+.lc-pomo-nav-btn{color:var(--td-text-color-secondary)}
+.lc-pomo-nav-btn:hover:not(:disabled){background:var(--td-bg-color-container-hover)}
+.lc-pomo-today-btn{color:var(--td-text-color-secondary);border-color:var(--td-component-stroke)}
+.lc-pomo-today-btn:hover:not(:disabled){background:var(--td-bg-color-container-hover);color:var(--td-brand-color)}
+.lc-pomo-daynav{background:var(--td-bg-color-container-hover)}
+.lc-pomo-day-label{color:var(--td-text-color-primary)}
+.lc-sum-range{color:var(--td-text-color-primary)}
+.lc-matrix-head-stats .is-danger b{color:var(--td-error-color)}
+.lc-board-new{background:var(--td-brand-color);border-color:var(--td-brand-color);color:#fff}
+.lc-board-new:hover{background:var(--td-brand-color-hover);border-color:var(--td-brand-color-hover)}
+.lc-task-top-archived{background:var(--td-brand-color-light);color:var(--td-brand-color)}
+.lc-tasks,.lc-board-body,.lc-summary-body,.lc-pomo-body,.lc-matrix-body,.lc-settings-body,.lc-cal-grid,.lc-day-view{border-radius:0}
+body[data-ds-dark-theme] .lc-root .lc-nav{background:linear-gradient(180deg,#2f7cf6,#245fd6)}
+body[data-ds-dark-theme] .lc-root .lc-cal-head,body[data-ds-dark-theme] .lc-root .lc-task-top,body[data-ds-dark-theme] .lc-root .lc-board-head,body[data-ds-dark-theme] .lc-root .lc-summary-head,body[data-ds-dark-theme] .lc-root .lc-matrix-head,body[data-ds-dark-theme] .lc-root .lc-pomo-head,body[data-ds-dark-theme] .lc-root .lc-settings-head{background:var(--td-bg-color-container)}
+body[data-ds-dark-theme] .lc-root .lc-task-top-archived{background:rgba(47,124,246,.22);color:#a9c7ff}
+@media (max-width:720px){
+  .lc-nav{flex-basis:52px;width:52px;padding:14px 0 10px}
+  .lc-nav-btn{width:44px;height:50px;font-size:10px}
 }
 
 `;
