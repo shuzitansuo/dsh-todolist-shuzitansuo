@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.3.6';
+    const APP_VERSION = '0.3.7';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -1198,6 +1198,8 @@ window.__ModuleLoader__.load({
       const [subtasks, setSubtasks] = useState({ taskId: null, loading: false, error: '', items: [] });
       const [subtaskDraft, setSubtaskDraft] = useState('');
       const [subtaskBusy, setSubtaskBusy] = useState(false);
+      const [subtaskEdit, setSubtaskEdit] = useState(null);
+      const subtaskEditRef = useRef(null);
       const subtaskSeqRef = useRef(0);
       const [descEditing, setDescEditing] = useState(false);
       const [descStatus, setDescStatus] = useState('');
@@ -2504,10 +2506,16 @@ window.__ModuleLoader__.load({
         setSubtasks({ taskId: null, loading: false, error: '', items: [] });
         setSubtaskDraft('');
         setSubtaskBusy(false);
+        subtaskEditRef.current = null;
+        setSubtaskEdit(null);
       };
 
       const loadSubtasks = async (taskId) => {
         const seq = ++subtaskSeqRef.current;
+        if (subtaskEditRef.current && String(subtaskEditRef.current.taskId) !== String(taskId)) {
+          subtaskEditRef.current = null;
+          setSubtaskEdit(null);
+        }
         setSubtasks((prev) =>
           String(prev.taskId) === String(taskId)
             ? Object.assign({}, prev, { loading: true, error: '' })
@@ -3162,6 +3170,10 @@ window.__ModuleLoader__.load({
       const removeSubtask = async (subtask) => {
         if (!subtask || !dayDetail || !dayDetail.task) return;
         const taskId = dayDetail.task.id;
+        if (subtaskEditRef.current && String(subtaskEditRef.current.id) === String(subtask.id)) {
+          subtaskEditRef.current = null;
+          setSubtaskEdit(null);
+        }
         setSubtasks((prev) =>
           Object.assign({}, prev, {
             error: '',
@@ -3173,6 +3185,45 @@ window.__ModuleLoader__.load({
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ id: subtask.id }),
+          });
+          setSubtasks({ taskId, loading: false, error: '', items: res.subtasks || [] });
+        } catch (error) {
+          setSubtasks((prev) => Object.assign({}, prev, { error: error.message }));
+          loadSubtasks(taskId);
+        }
+      };
+
+      const beginSubtaskEdit = (subtask) => {
+        if (!subtask || subtaskBusy) return;
+        const next = { id: subtask.id, taskId: subtask.taskId, value: subtask.title, original: subtask.title };
+        subtaskEditRef.current = next;
+        setSubtaskEdit(next);
+      };
+
+      const cancelSubtaskEdit = () => {
+        subtaskEditRef.current = null;
+        setSubtaskEdit(null);
+      };
+
+      const commitSubtaskEdit = async () => {
+        const edit = subtaskEditRef.current;
+        if (!edit) return;
+        subtaskEditRef.current = null;
+        setSubtaskEdit(null);
+        const title = String(edit.value || '').trim();
+        if (!title || title === edit.original) return;
+        const taskId = edit.taskId;
+        setSubtasks((prev) =>
+          Object.assign({}, prev, {
+            error: '',
+            items: (prev.items || []).map((item) => (String(item.id) === String(edit.id) ? Object.assign({}, item, { title }) : item)),
+          }),
+        );
+        try {
+          const res = await api('/calendar/api/subtask-update', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: edit.id, title }),
           });
           setSubtasks({ taskId, loading: false, error: '', items: res.subtasks || [] });
         } catch (error) {
@@ -4060,21 +4111,56 @@ window.__ModuleLoader__.load({
               ? h(
                   'div',
                   { className: 'lc-subtask-list' },
-                  subtaskItems.map((subtask) =>
-                    h(
-                      'label',
-                      { className: 'lc-subtask-row', key: subtask.id },
+                  subtaskItems.map((subtask) => {
+                    const editing = subtaskEdit && String(subtaskEdit.id) === String(subtask.id);
+                    return h(
+                      'div',
+                      { className: 'lc-subtask-row' + (editing ? ' is-editing' : ''), key: subtask.id },
                       h('input', {
                         type: 'checkbox',
                         className: 'lc-subtask-check',
                         checked: Boolean(subtask.done),
                         onChange: (event) => toggleSubtask(subtask, event.target.checked),
                       }),
-                      h(
-                        'span',
-                        { className: 'lc-subtask-title' + (subtask.done ? ' is-done' : ''), title: subtask.title },
-                        subtask.title,
-                      ),
+                      editing
+                        ? h('input', {
+                            className: 'lc-subtask-edit',
+                            type: 'text',
+                            value: subtaskEdit.value,
+                            maxLength: 80,
+                            autoFocus: true,
+                            'aria-label': '编辑子任务',
+                            onFocus: (event) => event.currentTarget.select(),
+                            onChange: (event) => {
+                              const next = Object.assign({}, subtaskEdit, { value: event.target.value });
+                              subtaskEditRef.current = next;
+                              setSubtaskEdit(next);
+                            },
+                            onBlur: commitSubtaskEdit,
+                            onKeyDown: (event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                commitSubtaskEdit();
+                              } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                cancelSubtaskEdit();
+                                event.currentTarget.blur();
+                              }
+                            },
+                          })
+                        : h(
+                            'span',
+                            {
+                              className: 'lc-subtask-title' + (subtask.done ? ' is-done' : ''),
+                              title: subtask.title + '（双击编辑）',
+                              onDoubleClick: (event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                beginSubtaskEdit(subtask);
+                              },
+                            },
+                            subtask.title,
+                          ),
                       h(
                         'button',
                         {
@@ -4090,8 +4176,8 @@ window.__ModuleLoader__.load({
                         },
                         h(GlyphIcon, { name: 'trash', size: 12 }),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
                 )
               : h(
                   'div',
@@ -10096,10 +10182,12 @@ body[data-ds-dark-theme] .lc-root .lc-cal-today .lc-cal-day-num{background:var(-
 .lc-subtasks-title{font:600 12.5px/20px var(--td-font-family);color:var(--td-text-color-primary)}
 .lc-subtasks-count{font:500 11px/18px var(--td-font-family);color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .lc-subtask-list{display:flex;flex-direction:column;gap:1px;margin-top:5px}
-.lc-subtask-row{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 5px;border-radius:5px;cursor:pointer}
+.lc-subtask-row{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 5px;border-radius:5px;cursor:default}
 .lc-subtask-row:hover{background:var(--td-bg-color-container-hover,rgba(0,0,0,.03))}
 .lc-subtask-check{flex:0 0 auto;width:14px;height:14px;margin:0;accent-color:var(--td-brand-color);cursor:pointer}
-.lc-subtask-title{flex:1 1 auto;min-width:0;font:400 12px/18px var(--td-font-family);color:var(--td-text-color-primary);overflow-wrap:anywhere}
+.lc-subtask-title{flex:1 1 auto;min-width:0;font:400 12px/18px var(--td-font-family);color:var(--td-text-color-primary);overflow-wrap:anywhere;cursor:text}
+.lc-subtask-edit{flex:1 1 auto;min-width:0;height:24px;padding:0 6px;border:1px solid var(--td-brand-color);border-radius:5px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:400 12px/22px var(--td-font-family);outline:none;box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.lc-subtask-row.is-editing{background:var(--td-brand-color-light)}
 .lc-subtask-title.is-done{color:var(--td-text-color-placeholder);text-decoration:line-through}
 .lc-subtask-del{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--td-text-color-placeholder);opacity:.5;cursor:pointer}
 .lc-subtask-del:hover{opacity:1;color:var(--td-error-color,#d54941);background:rgba(213,73,65,.08)}
