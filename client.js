@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.3.8';
+    const APP_VERSION = '0.3.9';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -2774,6 +2774,7 @@ window.__ModuleLoader__.load({
             }),
           );
           refreshDayTaskDetail(task.id);
+          if (nextStatus === 'done' && subtasks.taskId && String(subtasks.taskId) === String(task.id)) loadSubtasks(task.id);
         } catch (error) {
           showNotice(error.message);
           loadMyTasks();
@@ -3166,6 +3167,7 @@ window.__ModuleLoader__.load({
             );
             setDayDetail((prev) => (prev && String(prev.task && prev.task.id) === String(res.task.id) ? Object.assign({}, prev, { task: res.task }) : prev));
             if (res.task.done && !wasDone) showNotice('子任务全部完成，任务已自动完成', 'success');
+            else if (!res.task.done && wasDone) showNotice('子任务未完成，任务已取消完成', 'success');
           }
         } catch (error) {
           setSubtasks((prev) =>
@@ -3263,6 +3265,7 @@ window.__ModuleLoader__.load({
               tasks: (prev.tasks || []).map((item) => (String(item.id) === String(res.task.id) ? res.task : item)),
             }),
           );
+          if (statusKey === 'done' && subtasks.taskId && String(subtasks.taskId) === String(res.task.id)) loadSubtasks(res.task.id);
         } catch (error) {
           setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: '', error: error.message }) : prev));
         }
