@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.3.7';
+    const APP_VERSION = '0.3.8';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -3144,6 +3144,7 @@ window.__ModuleLoader__.load({
       const toggleSubtask = async (subtask, checked) => {
         if (!subtask || !dayDetail || !dayDetail.task) return;
         const taskId = dayDetail.task.id;
+        const wasDone = Boolean(dayDetail.task.done);
         setSubtasks((prev) =>
           Object.assign({}, prev, {
             error: '',
@@ -3157,6 +3158,15 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ id: subtask.id, done: checked }),
           });
           setSubtasks({ taskId, loading: false, error: '', items: res.subtasks || [] });
+          if (res.task) {
+            setMyTasks((prev) =>
+              Object.assign({}, prev, {
+                tasks: (prev.tasks || []).map((item) => (String(item.id) === String(res.task.id) ? res.task : item)),
+              }),
+            );
+            setDayDetail((prev) => (prev && String(prev.task && prev.task.id) === String(res.task.id) ? Object.assign({}, prev, { task: res.task }) : prev));
+            if (res.task.done && !wasDone) showNotice('子任务全部完成，任务已自动完成', 'success');
+          }
         } catch (error) {
           setSubtasks((prev) =>
             Object.assign({}, prev, {
