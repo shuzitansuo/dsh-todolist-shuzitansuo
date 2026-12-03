@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.4.2';
+    const APP_VERSION = '0.4.3';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -1476,6 +1476,42 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (seq !== localEventsSeqRef.current) return;
           setLocalEvents({ loading: false, error: error.message || '本机日历读取失败', events: [], calendars: [], syncedAt: '' });
+        }
+      };
+
+      const hideLocalEvent = async (event) => {
+        if (!event) return;
+        const when = new Date(event.start);
+        const stamp = Number.isFinite(when.getTime())
+          ? when.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : '';
+        const where = [event.calendar, stamp].filter(Boolean).join(' · ');
+        const ok = window.confirm(
+          '从任务日历中删除「' + (event.title || '未命名日程') + '」？' +
+          (where ? '\n' + where : '') +
+          '\n\n只从任务日历移除，不会修改或删除系统日历里的日程。',
+        );
+        if (!ok) return;
+        try {
+          await api('/calendar/api/local-event-hide', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: event.id || '',
+              start: event.start || '',
+              title: event.title || '',
+              calendar: event.calendar || '',
+            }),
+          });
+          const key = String(event.id || '') + '|' + String(event.start || '');
+          setLocalEvents((prev) => ({
+            ...prev,
+            events: (prev.events || []).filter(
+              (item) => String(item.id || '') + '|' + String(item.start || '') !== key,
+            ),
+          }));
+          showNotice('已从任务日历移除，系统日历未改动', 'success');
+        } catch (error) {
+          showNotice('删除日程失败：' + error.message);
         }
       };
 
@@ -4738,9 +4774,14 @@ window.__ModuleLoader__.load({
               {
                 key: 'event-' + (event.id || eventIndex) + '-' + eventIndex,
                 className: 'lc-cal-event',
-                title: (event.calendar ? event.calendar + ' · ' : '') + event.title + '（本机日程，只读）',
+                title: (event.calendar ? event.calendar + ' · ' : '') + event.title + '（本机日程，右键可从插件删除，不改系统日历）',
                 onClick: (clickEvent) => clickEvent.stopPropagation(),
                 onDoubleClick: (clickEvent) => clickEvent.stopPropagation(),
+                onContextMenu: (clickEvent) => {
+                  clickEvent.preventDefault();
+                  clickEvent.stopPropagation();
+                  void hideLocalEvent(event);
+                },
               },
               h('span', { className: 'lc-cal-event-time' }, clockText(startMinutes)),
               h('span', { className: 'lc-cal-event-title' }, event.title),
@@ -5223,9 +5264,14 @@ window.__ModuleLoader__.load({
               key: 'external-' + (event.id || event.title) + '-' + block.start,
               className: 'lc-day-event lc-day-event-external' + (height < 42 ? ' lc-day-event-short' : ''),
               style: { top: top + 'px', left: left + '%', width: width + '%', height: height + 'px' },
-              title: (event.calendar ? event.calendar + ' · ' : '') + event.title + '（本机日程，只读）',
+              title: (event.calendar ? event.calendar + ' · ' : '') + event.title + '（本机日程，右键可从插件删除，不改系统日历）',
               onClick: (clickEvent) => clickEvent.stopPropagation(),
               onDoubleClick: (clickEvent) => clickEvent.stopPropagation(),
+              onContextMenu: (clickEvent) => {
+                clickEvent.preventDefault();
+                clickEvent.stopPropagation();
+                void hideLocalEvent(event);
+              },
             },
             h(
               'span',
@@ -12048,6 +12094,7 @@ body[data-ds-dark-theme] .lc-board-col.is-over{background:rgba(47,124,246,.16);b
 .lc-nav-version{font-size:8px;margin-top:5px}
 .lc-task-page,.lc-board,.lc-summary,.lc-pomo-page,.lc-matrix,.lc-settings{background:var(--td-bg-color-page,#f4f5f7)}
 .lc-cal-head,.lc-task-top,.lc-board-head,.lc-summary-head,.lc-matrix-head,.lc-pomo-head,.lc-settings-head{background:var(--td-bg-color-container);color:var(--td-text-color-primary);border-radius:0;border-bottom:1px solid var(--td-component-stroke)}
+.lc-cal-head label{color:var(--td-text-color-primary)}
 .lc-cal-title,.lc-task-top-title,.lc-board-title,.lc-summary-head-title h2,.lc-matrix-head-title h2,.lc-pomo-head-title h1,.lc-settings-title{color:var(--td-text-color-primary)}
 .lc-cal-sub,.lc-task-top-sub,.lc-board-sub,.lc-summary-head-title p,.lc-matrix-head-title p,.lc-pomo-head-title p,.lc-settings-sub{color:var(--td-text-color-secondary)}
 .lc-cal-month{color:var(--td-text-color-primary)}
