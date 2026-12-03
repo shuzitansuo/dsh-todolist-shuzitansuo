@@ -15,6 +15,7 @@
 - **番茄钟**：正计时 / 倒计时，完成后累计番茄和专注时长，按天统计。
 - **分类与子任务**：自定义分类颜色，任务列表用复选框颜色区分分类；任务详情内最多 10 个子任务和完成进度；双击子任务名称可改名，点其他位置或回车保存；有子任务且全部勾选后，父任务自动完成。
 - **本机日历**：只读读取 macOS「日历」中带具体时间的日程，和任务一起展示。
+- **CalDAV 日程**：设置页可配置服务器地址、用户名、密码和同步范围，测试连接后把订阅日程转换成任务；按 UID 去重，保留日期、开始时间和时长，支持标准 CalDAV，不绑定服务商。
 - **Obsidian**：把当天的未完成/已完成任务和「今日总结」写入本地 Obsidian 仓库的 `YYYY-MM-DD.md`，只更新指定标题段落，可设置自动写入间隔（DSH 运行时生效）。
 
 ## 安装
@@ -83,6 +84,8 @@ lib/store.js              SQLite schema、迁移与 CRUD
 lib/api.js                /calendar/api 路由
 lib/paths.js              数据目录解析
 lib/update.js             GitHub 版本检查
+lib/caldav.js             CalDAV 客户端/ICS 解析
+lib/caldav-sync.js        CalDAV 日程到任务的同步
 lib/apple-calendar.js     macOS 日历读取
 lib/CalendarSync.swift    macOS 日历辅助程序
 cordis.patch.yml          DSH bundle 配置

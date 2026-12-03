@@ -9,6 +9,7 @@ import { calendarPaths } from './lib/paths.js'
 import { openCalendar } from './lib/store.js'
 import { API_PREFIX, createCalendarHandler } from './lib/api.js'
 import { createObsidianSync } from './lib/obsidian.js'
+import { createCaldavSync } from './lib/caldav-sync.js'
 
 export const name = 'dsh-calendar'
 
@@ -35,7 +36,8 @@ export function apply(ctx, config = {}) {
 
   const obsidian = createObsidianSync(store)
   obsidian.start()
-  const handler = createCalendarHandler(store, () => paths.dbFile, paths.home, obsidian)
+  const caldav = createCaldavSync(store)
+  const handler = createCalendarHandler(store, () => paths.dbFile, paths.home, obsidian, caldav)
 
   ctx.effect(() => () => {
     obsidian.stop()

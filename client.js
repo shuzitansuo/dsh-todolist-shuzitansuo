@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.3.9';
+    const APP_VERSION = '0.4.0';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -846,6 +846,7 @@ window.__ModuleLoader__.load({
       list: ['M9 6h11', 'M9 12h11', 'M9 18h11', 'M4 6h.01', 'M4 12h.01', 'M4 18h.01'],
       board: ['M4 5h16v14H4z', 'M9 5v14', 'M15 5v14'],
       book: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'],
+      cloud: ['M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z'],
       inbox: ['M22 12h-6l-2 3h-4l-2-3H2', 'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'],
       sun: ['M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M12 2v2', 'M12 20v2', 'm4.93 4.93 1.41 1.41', 'm17.66 17.66 1.41 1.41', 'M2 12h2', 'M20 12h2', 'm6.34 17.66-1.41 1.41', 'm19.07 4.93-1.41 1.41'],
       'check-circle': ['M22 11.08V12a10 10 0 1 1-5.93-9.14', 'm9 11 3 3L22 4'],
@@ -1256,6 +1257,19 @@ window.__ModuleLoader__.load({
       });
       const [obsidianBusy, setObsidianBusy] = useState('');
       const [obsidianError, setObsidianError] = useState('');
+      const [caldav, setCaldav] = useState({
+        configured: false,
+        url: '',
+        user: '',
+        password: '',
+        passwordSet: false,
+        days: 14,
+        lastSyncAt: '',
+        lastResult: '',
+        lastError: '',
+      });
+      const [caldavBusy, setCaldavBusy] = useState('');
+      const [caldavMessage, setCaldavMessage] = useState(null);
       useEffect(() => {
         if (settingsDetailRef.current) settingsDetailRef.current.scrollTop = 0;
       }, [settingsSection]);
@@ -1268,6 +1282,17 @@ window.__ModuleLoader__.load({
           .catch((error) => {
             if (alive) setObsidianError(error.message);
           });
+        return () => {
+          alive = false;
+        };
+      }, []);
+      useEffect(() => {
+        let alive = true;
+        api('/calendar/api/caldav')
+          .then((data) => {
+            if (alive && data.caldav) setCaldav((prev) => Object.assign({}, prev, data.caldav, { password: '' }));
+          })
+          .catch(() => {});
         return () => {
           alive = false;
         };
@@ -3118,6 +3143,85 @@ window.__ModuleLoader__.load({
           showNotice(error.message);
         } finally {
           setObsidianBusy('');
+        }
+      };
+
+      const updateCaldav = (patch) => setCaldav((prev) => Object.assign({}, prev, patch));
+
+      const saveCaldavConfig = async () => {
+        const data = await api('/calendar/api/caldav', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            url: caldav.url,
+            user: caldav.user,
+            password: caldav.password,
+            days: caldav.days,
+          }),
+        });
+        if (data.caldav) setCaldav((prev) => Object.assign({}, prev, data.caldav, { password: '' }));
+        return data;
+      };
+
+      const saveCaldav = async () => {
+        if (caldavBusy) return;
+        setCaldavBusy('save');
+        setCaldavMessage(null);
+        try {
+          await saveCaldavConfig();
+          showNotice('CalDAV 配置已保存', 'success');
+        } catch (error) {
+          setCaldavMessage({ tone: 'error', text: error.message });
+        } finally {
+          setCaldavBusy('');
+        }
+      };
+
+      const testCaldav = async () => {
+        if (caldavBusy) return;
+        setCaldavBusy('test');
+        setCaldavMessage(null);
+        try {
+          const data = await api('/calendar/api/caldav-test', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: caldav.url, user: caldav.user, password: caldav.password }),
+          });
+          if (!data.ok) throw new Error(data.error || '连接失败');
+          setCaldavMessage({
+            tone: 'ok',
+            text:
+              '连接成功：' + (data.calendar || '默认日历') + '，未来 7 天有 ' + Number(data.upcoming || 0) + ' 条日程' +
+              (data.sample && data.sample.length ? '（' + data.sample.join('；') + '）' : ''),
+          });
+        } catch (error) {
+          setCaldavMessage({ tone: 'error', text: error.message });
+        } finally {
+          setCaldavBusy('');
+        }
+      };
+
+      const syncCaldav = async () => {
+        if (caldavBusy) return;
+        setCaldavBusy('sync');
+        setCaldavMessage(null);
+        try {
+          await saveCaldavConfig();
+          const data = await api('/calendar/api/caldav-sync', { method: 'POST' });
+          if (!data.ok) throw new Error(data.error || '同步失败');
+          setCaldav((prev) => Object.assign({}, prev, {
+            lastSyncAt: data.lastAt || prev.lastSyncAt,
+            lastResult: data.result || prev.lastResult,
+            lastError: (data.failed && data.failed[0]) || '',
+          }));
+          await loadMyTasks(true);
+          loadCategories();
+          setCaldavMessage({ tone: 'ok', text: data.result + (data.calendar ? ' · ' + data.calendar : '') });
+          showNotice('CalDAV 同步完成', 'success');
+        } catch (error) {
+          setCaldavMessage({ tone: 'error', text: error.message });
+        } finally {
+          setCaldavBusy('');
         }
       };
 
@@ -9062,11 +9166,16 @@ window.__ModuleLoader__.load({
         const obsidianErrorText = obsidianError || obsidian.lastError;
         const obsidianVault = (obsidian.vault || '').trim().replace(/\/+$/, '');
         const obsidianFile = obsidianVault ? obsidianVault + '/' + todayKey() + '.md' : '';
+        const caldavLastSync = caldav.lastSyncAt
+          ? new Date(caldav.lastSyncAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+          : '';
+        const caldavTone = caldavMessage ? caldavMessage.tone : caldav.lastError ? 'error' : caldav.lastSyncAt ? 'ok' : '';
         const settingsSections = [
           { key: 'categories', label: '任务分类', icon: 'inbox' },
           { key: 'day-range', label: '日视图', icon: 'calendar' },
           { key: 'default-view', label: '默认视图', icon: 'grid' },
           { key: 'local-calendar', label: '本机日历', icon: 'refresh' },
+          { key: 'caldav', label: 'CalDAV', icon: 'cloud' },
           { key: 'obsidian', label: 'Obsidian', icon: 'book' },
           { key: 'data', label: '数据位置', icon: 'settings' },
         ];
@@ -9077,7 +9186,7 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'lc-settings-head' },
             h('h1', { className: 'lc-settings-title' }, '设置'),
-            h('p', { className: 'lc-settings-sub' }, '分类、日视图、默认视图、本机日历与 Obsidian'),
+            h('p', { className: 'lc-settings-sub' }, '分类、日视图、默认视图、本机日历、CalDAV 与 Obsidian'),
           ),
           h(
             'div',
@@ -9566,6 +9675,157 @@ window.__ModuleLoader__.load({
                     h('li', null, '开启自动写入后按间隔执行（需保持 DSH 运行）；「立即写入」不受开关影响，关闭开关会停止自动写入。'),
                     h('li', null, '目录必须是本机绝对路径；只读写填写的目录，不联网、不上传。'),
                   ),
+                ),
+              ),
+            ),
+            h(
+              'section',
+              { className: 'lc-settings-card', 'data-settings-section': 'caldav' },
+              h(
+                'div',
+                { className: 'lc-settings-card-head' },
+                h(
+                  'div',
+                  null,
+                  h('h2', { className: 'lc-settings-card-title' }, 'CalDAV 日程'),
+                  h('p', { className: 'lc-settings-card-sub' }, '连接标准 CalDAV 日历，把日程转换成任务'),
+                ),
+                h('span', { className: 'lc-settings-badge' }, caldav.configured ? '已配置' : '未配置'),
+              ),
+              h(
+                'div',
+                { className: 'lc-caldav-grid' },
+                h(
+                  'label',
+                  { className: 'lc-caldav-field lc-caldav-wide' },
+                  h('span', { className: 'lc-caldav-label' }, '服务器地址'),
+                  h('input', {
+                    type: 'text',
+                    className: 'lc-caldav-input',
+                    value: caldav.url,
+                    placeholder: 'https://caldav.example.com/',
+                    spellCheck: false,
+                    autoComplete: 'off',
+                    onChange: (event) => updateCaldav({ url: event.target.value }),
+                  }),
+                ),
+                h(
+                  'label',
+                  { className: 'lc-caldav-field' },
+                  h('span', { className: 'lc-caldav-label' }, '用户名'),
+                  h('input', {
+                    type: 'text',
+                    className: 'lc-caldav-input',
+                    value: caldav.user,
+                    spellCheck: false,
+                    autoComplete: 'username',
+                    onChange: (event) => updateCaldav({ user: event.target.value }),
+                  }),
+                ),
+                h(
+                  'label',
+                  { className: 'lc-caldav-field' },
+                  h('span', { className: 'lc-caldav-label' }, '密码'),
+                  h('input', {
+                    type: 'password',
+                    className: 'lc-caldav-input',
+                    value: caldav.password,
+                    placeholder: caldav.passwordSet ? '已保存，留空不修改' : 'CalDAV 密码',
+                    autoComplete: 'current-password',
+                    onChange: (event) => updateCaldav({ password: event.target.value }),
+                  }),
+                ),
+                h(
+                  'label',
+                  { className: 'lc-caldav-field' },
+                  h('span', { className: 'lc-caldav-label' }, '同步范围'),
+                  h(
+                    'span',
+                    { className: 'lc-caldav-days' },
+                    h('input', {
+                      type: 'number',
+                      className: 'lc-caldav-input',
+                      min: 1,
+                      max: 60,
+                      step: 1,
+                      value: caldav.days,
+                      onChange: (event) => updateCaldav({ days: event.target.value === '' ? '' : Number(event.target.value) }),
+                    }),
+                    h('span', null, '天'),
+                  ),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'lc-caldav-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'lc-btn lc-btn-primary',
+                    disabled: Boolean(caldavBusy),
+                    onClick: () => void syncCaldav(),
+                  },
+                  caldavBusy === 'sync' ? '同步中…' : '同步日程',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'lc-btn lc-btn-ghost',
+                    disabled: Boolean(caldavBusy),
+                    onClick: () => void testCaldav(),
+                  },
+                  caldavBusy === 'test' ? '测试中…' : '测试连接',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'lc-btn lc-btn-ghost',
+                    disabled: Boolean(caldavBusy),
+                    onClick: () => void saveCaldav(),
+                  },
+                  caldavBusy === 'save' ? '保存中…' : '保存配置',
+                ),
+              ),
+              h(
+                'div',
+                { className: 'lc-caldav-status' + (caldavTone ? ' is-' + caldavTone : '') },
+                h(
+                  'strong',
+                  null,
+                  caldavTone === 'error'
+                    ? '连接或同步失败'
+                    : caldavMessage && caldavTone === 'ok'
+                      ? '操作成功'
+                      : caldav.lastSyncAt
+                        ? '上次同步'
+                        : '尚未同步',
+                ),
+                h(
+                  'span',
+                  null,
+                  caldavMessage
+                    ? caldavMessage.text
+                    : caldav.lastError ||
+                      (caldav.lastSyncAt
+                        ? caldavLastSync + (caldav.lastResult ? ' · ' + caldav.lastResult : '')
+                        : '填写服务器地址、用户名和密码，先测试连接，再同步日程。'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'lc-obsidian-rules' },
+                h('h3', null, '同步规则'),
+                h(
+                  'ul',
+                  null,
+                  h('li', null, '使用标准 CalDAV 协议和 Basic 认证，不绑定特定服务商；服务器地址填 CalDAV 根地址或日历地址。'),
+                  h('li', null, '同步范围从昨天到未来 N 天；按日程 UID 去重，重复同步不会重复创建任务。'),
+                  h('li', null, '日程转成任务：标题、截止日期、开始时间和预计时长；全天日程不写开始时间，预计 1 小时。'),
+                  h('li', null, '已导入的日程如果日期、开始时间或时长变化，会更新对应任务；用户删除的任务不会被重新创建。'),
+                  h('li', null, '凭据只保存在本机 SQLite，密码不会通过接口回传；只有测试和同步时才会访问服务器。'),
                 ),
               ),
             ),
@@ -11628,7 +11888,8 @@ body[data-ds-dark-theme] .lc-root .lc-scrolling::-webkit-scrollbar-thumb:hover{b
 .lc-settings-detail[data-active-settings="default-view"] > .lc-settings-card:nth-child(3),
 .lc-settings-detail[data-active-settings="local-calendar"] > .lc-settings-card:nth-child(4),
 .lc-settings-detail[data-active-settings="data"] > .lc-settings-card:nth-child(5),
-.lc-settings-detail[data-active-settings="obsidian"] > .lc-settings-card:nth-child(6){display:block}
+.lc-settings-detail[data-active-settings="obsidian"] > .lc-settings-card:nth-child(6),
+.lc-settings-detail[data-active-settings="caldav"] > .lc-settings-card:nth-child(7){display:block}
 .lc-default-view-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}
 .lc-default-view-option{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:76px;padding:10px 8px;border:1px solid var(--td-component-stroke);border-radius:10px;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font:500 13px/18px var(--td-font-family);cursor:pointer;transition:border-color .15s,background .15s,color .15s}
 .lc-default-view-option:hover{border-color:var(--td-brand-color);color:var(--td-text-color-primary)}
@@ -11775,6 +12036,25 @@ body[data-ds-dark-theme] .lc-root .lc-task-top-archived{background:rgba(47,124,2
   .lc-nav{flex-basis:52px;width:52px;padding:14px 0 10px}
   .lc-nav-btn{width:44px;height:50px;font-size:10px}
 }
+
+
+.lc-caldav-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;margin-top:4px}
+.lc-caldav-grid .lc-caldav-full,.lc-caldav-grid .lc-caldav-wide{grid-column:1/-1}
+.lc-caldav-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.lc-caldav-label{font-size:12px;color:var(--td-text-color-secondary);font-weight:500}
+.lc-caldav-input{width:100%;height:34px;padding:0 10px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font-size:13px;outline:none;box-sizing:border-box}
+.lc-caldav-input:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.lc-caldav-days{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--td-text-color-secondary)}
+.lc-caldav-days .lc-caldav-input{width:90px}
+.lc-caldav-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+.lc-caldav-status{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--td-bg-color-page);color:var(--td-text-color-secondary);font-size:12px;line-height:19px}
+.lc-caldav-status strong{display:block;color:var(--td-text-color-primary);font-size:12px;margin-bottom:2px}
+.lc-caldav-status.is-ok{background:var(--td-success-color-1,#e8f8f2);color:var(--td-success-color,#2ba471)}
+.lc-caldav-status.is-ok strong{color:var(--td-success-color,#2ba471)}
+.lc-caldav-status.is-error{background:var(--td-error-color-1,#fff1f0);color:var(--td-error-color,#d54941)}
+.lc-caldav-status.is-error strong{color:var(--td-error-color,#d54941)}
+body[data-ds-dark-theme] .lc-caldav-status{background:var(--td-bg-color-container-hover)}
+@media (max-width:720px){.lc-caldav-grid{grid-template-columns:1fr}.lc-caldav-grid .lc-caldav-full{grid-column:auto}}
 
 `;
 
