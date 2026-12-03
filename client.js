@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.4.0';
+    const APP_VERSION = '0.4.1';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -1158,6 +1158,7 @@ window.__ModuleLoader__.load({
     // ── 主页面 ──────────────────────────────────────────────────────────────
     function CalendarApp() {
       const [myTasks, setMyTasks] = useState({ loading: true, error: '', tasks: [] });
+      const [calendarRefreshing, setCalendarRefreshing] = useState(false);
       const [categories, setCategories] = useState([]);
       const [categoriesLoading, setCategoriesLoading] = useState(true);
       const [categoriesError, setCategoriesError] = useState('');
@@ -1753,10 +1754,49 @@ window.__ModuleLoader__.load({
         try {
           const res = await api('/calendar/api/tasks?t=' + Date.now());
           setMyTasks({ loading: false, error: '', tasks: res.tasks || [] });
+          return { ok: true };
         } catch (error) {
           setMyTasks((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
+          return { ok: false, error: error.message };
         }
       }, []);
+
+      const refreshCalendar = async () => {
+        if (calendarRefreshing) return;
+        setCalendarRefreshing(true);
+        const startedAt = Date.now();
+        let caldavResult = null;
+        let caldavError = '';
+        try {
+          const taskResult = await loadMyTasks(true);
+          if (!taskResult.ok) throw new Error(taskResult.error || '刷新任务失败');
+          if (caldav.configured) {
+            try {
+              caldavResult = await api('/calendar/api/caldav-sync', { method: 'POST' });
+              if (!caldavResult.ok) throw new Error(caldavResult.error || 'CalDAV 同步失败');
+              await loadMyTasks(true);
+            } catch (error) {
+              caldavError = error.message;
+            }
+          }
+          if (syncCalendar) {
+            try {
+              await loadLocalEvents(true, true);
+            } catch (error) {
+              caldavError = caldavError || error.message;
+            }
+          }
+          const remain = 600 - (Date.now() - startedAt);
+          if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
+          if (caldavError) showNotice('刷新完成，但日程同步失败：' + caldavError);
+          else if (caldavResult) showNotice('日程同步完成：' + caldavResult.result, 'success');
+          else showNotice('任务已刷新', 'success');
+        } catch (error) {
+          showNotice('刷新失败：' + error.message);
+        } finally {
+          setCalendarRefreshing(false);
+        }
+      };
 
       useEffect(() => {
         loadMyTasks();
@@ -5470,15 +5510,12 @@ window.__ModuleLoader__.load({
               h(
                 'button',
                 {
-                  className: 'lc-icon-btn' + (myTasks.loading ? ' lc-spinning' : ''),
+                  className: 'lc-icon-btn' + (calendarRefreshing || myTasks.loading ? ' lc-spinning' : ''),
                   type: 'button',
-                  title: myTasks.loading ? '刷新中…' : '刷新日历任务',
+                  title: calendarRefreshing || myTasks.loading ? '刷新中…' : '刷新任务和 CalDAV 日程',
                   'aria-label': '刷新日历任务',
-                  disabled: myTasks.loading,
-                  onClick: () => {
-                    loadMyTasks(true);
-                    if (syncCalendar) void loadLocalEvents(true, true);
-                  },
+                  disabled: calendarRefreshing || myTasks.loading,
+                  onClick: () => void refreshCalendar(),
                 },
                 h(GlyphIcon, { name: 'refresh', size: 16 }),
               ),
