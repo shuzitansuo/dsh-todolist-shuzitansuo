@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.4.4';
+    const APP_VERSION = '0.4.5';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -3868,7 +3868,8 @@ window.__ModuleLoader__.load({
                         ? requestSeriesAction(calendarStatusMenu.task, 'drop')
                         : applyCalendarStatus(option),
                   },
-                  option.label,
+                  h('span', { className: 'lc-popup-item-icon' }, h(GlyphIcon, { name: 'close', size: 15 })),
+                  h('span', null, option.label),
                 );
               }),
             ),
