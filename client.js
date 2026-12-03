@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.4.1';
+    const APP_VERSION = '0.4.2';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -4613,6 +4613,20 @@ window.__ModuleLoader__.load({
           ),
           renderSubtasks(),
         );
+      };
+
+      const refreshCalendarView = async () => {
+        if (calendarRefreshing) return;
+        setCalendarRefreshing(true);
+        try {
+          const taskResult = await loadMyTasks(true);
+          if (!taskResult.ok) throw new Error(taskResult.error || '刷新任务失败');
+          if (syncCalendar) await loadLocalEvents(true, true);
+        } catch (error) {
+          showNotice('刷新失败：' + error.message);
+        } finally {
+          setCalendarRefreshing(false);
+        }
       };
 
       const renderCalendar = () => {
@@ -9894,7 +9908,7 @@ window.__ModuleLoader__.load({
               className: 'lc-nav-btn' + (activeView === 'calendar' ? ' lc-nav-btn-active' : ''),
               title: '任务日历',
               'aria-label': '任务日历',
-              onClick: () => setActiveView('calendar'),
+              onClick: () => { setActiveView('calendar'); void refreshCalendarView(); },
             },
             h(GlyphIcon, { name: 'calendar', size: 20 }),
             h('span', null, '日历'),
