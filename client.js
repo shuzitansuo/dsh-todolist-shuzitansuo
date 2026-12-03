@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const APP_VERSION = '0.4.3';
+    const APP_VERSION = '0.4.4';
     const HEADERS = { 'x-calendar-client': '1' };
     const ORDER_KEY = 'dsh-calendar-task-order-v1';
     const TIMES_KEY = 'dsh-calendar-task-times-v1';
@@ -1190,6 +1190,7 @@ window.__ModuleLoader__.load({
       const [calendarDayTimes, setCalendarDayTimes] = useState(loadTimeMap);
       const [calendarStatusMenu, setCalendarStatusMenu] = useState(null);
       const [batchMenu, setBatchMenu] = useState(null);
+      const [localEventMenu, setLocalEventMenu] = useState(null);
       const [selectedTaskIds, setSelectedTaskIds] = useState([]);
       const selectedTaskAnchorRef = useRef(null);
       const [seriesPrompt, setSeriesPrompt] = useState(null);
@@ -1479,19 +1480,9 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const hideLocalEvent = async (event) => {
+      const deleteLocalEvent = async (event) => {
         if (!event) return;
-        const when = new Date(event.start);
-        const stamp = Number.isFinite(when.getTime())
-          ? when.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-          : '';
-        const where = [event.calendar, stamp].filter(Boolean).join(' · ');
-        const ok = window.confirm(
-          '从任务日历中删除「' + (event.title || '未命名日程') + '」？' +
-          (where ? '\n' + where : '') +
-          '\n\n只从任务日历移除，不会修改或删除系统日历里的日程。',
-        );
-        if (!ok) return;
+        setLocalEventMenu((prev) => (prev ? { ...prev, busy: true, error: '' } : prev));
         try {
           await api('/calendar/api/local-event-hide', {
             method: 'POST',
@@ -1509,9 +1500,10 @@ window.__ModuleLoader__.load({
               (item) => String(item.id || '') + '|' + String(item.start || '') !== key,
             ),
           }));
+          setLocalEventMenu(null);
           showNotice('已从任务日历移除，系统日历未改动', 'success');
         } catch (error) {
-          showNotice('删除日程失败：' + error.message);
+          setLocalEventMenu((prev) => (prev ? { ...prev, busy: false, error: error.message } : prev));
         }
       };
 
@@ -3899,6 +3891,53 @@ window.__ModuleLoader__.load({
         );
       };
 
+      const renderLocalEventMenu = () => {
+        if (!localEventMenu) return null;
+        const width = 248;
+        const viewportW = window.innerWidth || 1200;
+        const viewportH = window.innerHeight || 800;
+        const estimated = localEventMenu.error ? 190 : 158;
+        const left = clamp(localEventMenu.x, 8, Math.max(8, viewportW - width - 8));
+        const top = clamp(localEventMenu.y, 8, Math.max(8, viewportH - estimated - 8));
+        const event = localEventMenu.event;
+        const when = new Date(event.start);
+        const stamp = Number.isFinite(when.getTime())
+          ? when.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : '';
+        const meta = [event.calendar, stamp].filter(Boolean).join(' · ');
+        return h(
+          'div',
+          { className: 'lc-popup-layer', onClick: () => !localEventMenu.busy && setLocalEventMenu(null) },
+          h(
+            'div',
+            {
+              className: 'lc-popup lc-local-event-menu',
+              style: { left: left + 'px', top: top + 'px', width: width + 'px' },
+              role: 'menu',
+              'aria-label': '本机日程操作',
+              onClick: (clickEvent) => clickEvent.stopPropagation(),
+            },
+            h('div', { className: 'lc-popup-head' }, '本机日程'),
+            h('div', { className: 'lc-cal-status-task', title: event.title }, event.title || '未命名日程'),
+            meta ? h('div', { className: 'lc-local-event-meta' }, meta) : null,
+            h('div', { className: 'lc-local-event-hint' }, '只从任务日历移除，不改系统日历'),
+            localEventMenu.error ? h('div', { className: 'lc-cal-status-error' }, localEventMenu.error) : null,
+            h('div', { className: 'lc-popup-sep' }),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'lc-popup-item lc-popup-item-danger',
+                disabled: !!localEventMenu.busy,
+                onClick: () => void deleteLocalEvent(event),
+              },
+              h('span', { className: 'lc-popup-item-icon' }, h(GlyphIcon, { name: 'trash', size: 15 })),
+              h('span', null, localEventMenu.busy ? '删除中…' : '删除日程'),
+            ),
+          ),
+        );
+      };
+
       const renderBatchMenu = () => {
         if (!batchMenu) return null;
         const tasks = selectedTasksForBatch();
@@ -4780,7 +4819,7 @@ window.__ModuleLoader__.load({
                 onContextMenu: (clickEvent) => {
                   clickEvent.preventDefault();
                   clickEvent.stopPropagation();
-                  void hideLocalEvent(event);
+                  setLocalEventMenu({ event, x: clickEvent.clientX, y: clickEvent.clientY });
                 },
               },
               h('span', { className: 'lc-cal-event-time' }, clockText(startMinutes)),
@@ -5270,7 +5309,7 @@ window.__ModuleLoader__.load({
               onContextMenu: (clickEvent) => {
                 clickEvent.preventDefault();
                 clickEvent.stopPropagation();
-                void hideLocalEvent(event);
+                setLocalEventMenu({ event, x: clickEvent.clientX, y: clickEvent.clientY });
               },
             },
             h(
@@ -10087,6 +10126,7 @@ window.__ModuleLoader__.load({
         renderPomodoroCelebration(),
         seriesPrompt ? renderSeriesPrompt() : null,
         renderCalendarStatusPopup(),
+        renderLocalEventMenu(),
         renderBatchMenu(),
         actionNotice ? h('div', { className: 'lc-toast lc-toast-' + actionNotice.kind }, actionNotice.text) : null,
       );
@@ -10817,6 +10857,8 @@ body[data-ds-dark-theme] .lc-root .lc-table td{border-bottom-color:rgba(255,255,
 .lc-popup{position:fixed;z-index:61;box-sizing:border-box;max-height:360px;overflow:auto;padding:4px;background:var(--td-bg-color-container);border:1px solid var(--td-component-border);border-radius:var(--td-radius-medium);box-shadow:var(--td-shadow-2);display:flex;flex-direction:column;gap:2px}
 .lc-popup-head{padding:4px 8px 6px;font:var(--td-font-body-small);color:var(--td-text-color-secondary);border-bottom:1px solid var(--td-component-stroke);margin-bottom:2px}
 .lc-cal-status-task{padding:6px 8px 6px;font-size:12px;line-height:16px;color:var(--td-text-color-placeholder);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-local-event-meta{padding:0 8px 4px;font-size:11px;line-height:15px;color:var(--td-text-color-placeholder);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-local-event-hint{padding:0 8px 8px;font-size:11px;line-height:15px;color:var(--td-text-color-placeholder)}
 .lc-cal-status-error{padding:2px 8px 6px;font-size:11px;line-height:16px;color:var(--td-error-color,#e34d59)}
 .lc-cal-status-note{padding:2px 8px 6px;font-size:11px;line-height:16px;color:var(--td-text-color-placeholder)}
 .lc-cal-status-pop .lc-popup-list{gap:1px}
